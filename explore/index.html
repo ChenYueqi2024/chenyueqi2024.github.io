@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Yueqi 的交互实验目录。从双目视觉、轨迹误差和傅里叶变换，到扩散模型、信息安全与 RAG，找到动手实验、实际应用和研究导读。">
+  <meta name="description" content="Yueqi 的交互实验目录。从双目视觉、轨迹误差和傅里叶变换，到推理效率、扩散模型、信息安全与 RAG，找到动手实验、实际应用和研究导读。">
   <meta name="theme-color" content="#eef3ef">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="canonical" href="https://chenyueqi2024.github.io/explore/">
@@ -22,10 +22,10 @@
       </div>
     </section>
     <div class="directory-tools">
-      <nav aria-label="按主题浏览"><a href="#vision">视觉几何与图像信号</a><a href="#reliability">模型学习、生成与可靠性</a><a href="#language">语言、检索与证据</a><a href="#practice">研究实践</a><a href="#network">计算机网络</a><a href="#security">信息安全</a></nav>
+      <nav aria-label="按主题浏览"><a href="#vision">视觉几何与图像信号</a><a href="#reliability">模型学习、生成与可靠性</a><a href="#efficiency">推理效率与缓存</a><a href="#language">语言、检索与证据</a><a href="#practice">研究实践</a><a href="#network">计算机网络</a><a href="#security">信息安全</a></nav>
       <div class="search" hidden>
         <label for="experiment-query">搜索实验或关键词</label>
-        <input id="experiment-query" type="search" placeholder="如 SLAM、RL、RAG、AES">
+        <input id="experiment-query" type="search" placeholder="如 SLAM、KV cache、RL、RAG">
         <p id="search-status" role="status"></p>
       </div>
     </div>
@@ -128,6 +128,26 @@
           <h3>一团噪声，怎样长出结构？</h3>
           <p>拖动加噪与去噪时间轴。固定起始随机噪声，比较不同采样步数和条件引导强度下的结果。</p>
           <ul class="links"><li><a href="diffusion/">回放扩散过程</a></li><li><a href="diffusion/#research">原理与研究练习</a></li></ul>
+        </article>
+      </div>
+    </section>
+    <section class="chapter" id="efficiency" aria-labelledby="efficiency-title">
+      <div class="chapter-heading"><h2 id="efficiency-title">推理效率与缓存</h2><p>把计算、搬运、缓存与调度拆开，比较不同加速方法省了什么，又付出什么代价。</p></div>
+      <div class="shelf">
+        <article class="tile" data-search="efficiency 推理加速 Prefill Decode FlashAttention roofline 量化 带宽 吞吐 TTFT ITL">
+          <img class="catalog-figure" src="efficiency/overview.svg" alt="模型权重与历史 KV 从显存进入计算单元，产生新 token" width="720" height="320" loading="lazy" decoding="async">
+          <p class="topic">推理加速</p><h3>模型没变，为什么还能更快？</h3><p>改变批次、历史长度与权重精度，比较计算与搬运的时间下界。再分清首 token 延迟、流式间隔与总吞吐。</p>
+          <ul class="links"><li><a href="efficiency/#bottleneck">找出推理瓶颈</a></li><li><a href="efficiency/#methods">查看方法地图</a></li></ul>
+        </article>
+        <article class="tile" data-search="efficiency KV cache 缓存 显存 GQA MQA MLA KIVI PagedAttention prefix 量化 淘汰 分页 共享前缀">
+          <img class="catalog-figure" src="efficiency/cache.svg" alt="三条请求通过块表指向共享前缀和各自的 KV 块，末尾保留少量空槽" width="720" height="380" loading="lazy" decoding="async">
+          <p class="topic">KV 缓存</p><h3>聊得越久，显存都用在哪了？</h3><p>计算不同头数、位宽和历史长度下的 KV 占用，再用分页与共享前缀减少分配浪费和重复存储。</p>
+          <ul class="links"><li><a href="efficiency/#kv">算一笔 KV 账</a></li><li><a href="efficiency/#paging">分配与共享缓存</a></li></ul>
+        </article>
+        <article class="tile" data-search="efficiency speculative decoding 投机解码 草稿 接受率 贪心 校验 回退 推理加速">
+          <img class="catalog-figure" src="efficiency/speculative.svg" alt="草稿前两个 token 被接受，第三个被修正，后面的草稿被丢弃" width="720" height="380" loading="lazy" decoding="async">
+          <p class="topic">投机解码</p><h3>先写一段草稿，就能更快回答吗？</h3><p>让草稿出一次错，回放连续接受与首次回退。调整草稿和校验成本，找出加速何时反而变慢。</p>
+          <ul class="links"><li><a href="efficiency/#speculative">回放草稿校验</a></li><li><a href="efficiency/#research">设计自己的对照实验</a></li></ul>
         </article>
       </div>
     </section>

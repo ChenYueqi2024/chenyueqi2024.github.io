@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>推理效率 · 算得快，也装得下 · Yueqi</title>
+<meta name="description" content="动手比较推理的计算与带宽瓶颈、KV 缓存占用、分页与共享前缀、投机解码。理解 FlashAttention、量化、GQA、缓存压缩与服务调度的机制和代价。">
+<link rel="canonical" href="https://chenyueqi2024.github.io/explore/efficiency/">
+<link rel="stylesheet" href="../explore.css"><link rel="stylesheet" href="efficiency.css">
+<script type="module" src="app.mjs"></script></head>
+<body><header class="top"><a class="wordmark" href="../#efficiency">从现象到研究<span>.</span></a><a href="#methods">方法地图与论文</a></header>
+<main><section class="intro"><div><p class="eyebrow">EFFICIENCY · 大模型推理</p><h1>算得快，<br>也装得下。</h1></div><div><p class="lead">模型参数没变，为什么换一种运行方式就快了？为什么权重已经量化，聊得越久还是会耗尽显存？先拆开计算、数据搬运和缓存，再看不同方法究竟省了什么。</p><p>这里有四个可操作的教学实验。容量按公式计算，解码用确定性玩具模型回放；时间来自明确的假设，不是 GPU 实测。</p></div></section>
+<img class="diagram" src="overview.svg" width="720" height="320" alt="权重和历史 KV 从显存送入计算单元，新 token 的 KV 再写回；优化可以减少计算、搬运、有效载荷或分配浪费。">
+<nav class="route" aria-label="专题导航"><a href="#bottleneck">找瓶颈</a><a href="#kv">算 KV 账本</a><a href="#paging">分配与复用</a><a href="#speculative">回放投机解码</a><a href="#methods">方法地图</a><a href="#research">提出研究问题</a></nav>
+<noscript><p class="readout">交互实验需要 JavaScript。下方的定义、公式、方法比较和论文链接仍可阅读。</p></noscript>
+
+<section id="bottleneck"><p class="eyebrow">实验一 · 计算还是搬运？</p><h2>一起生成更多 token，就一定更快吗？</h2>
+<p>先把批次从 1 调到 16：总吞吐可能提高，但单条请求的等待并不一定缩短。再把权重从 16 bit 改为 4 bit：权重搬运减少，历史 KV 并不会一起变小。</p>
+<div class="workbench"><div class="controls">
+<label for="batch">同批请求数 <output id="batch-value" for="batch">—</output><input disabled id="batch" type="range" min="1" max="32" value="1"></label>
+<label for="context">每条历史长度 <output id="context-value" for="context">—</output><input disabled id="context" type="range" min="512" max="32768" step="512" value="8192"></label>
+<label for="weight-bits">权重精度<select disabled id="weight-bits"><option value="16">16 bit</option><option value="8">8 bit</option><option value="4">4 bit</option></select></label>
+<label for="roof-heads">KV 头数（架构对照）<select disabled id="roof-heads"><option value="32">32 · MHA</option><option value="8" selected>8 · GQA</option><option value="1">1 · MQA</option></select></label></div>
+<div class="meter"><p><span>计算下界</span><strong id="compute-ms">—</strong></p><div class="track compute"><span id="compute-bar"></span></div></div>
+<div class="meter"><p><span>搬运下界</span><strong id="memory-ms">—</strong></p><div class="track"><span id="memory-bar"></span></div></div>
+<p class="readout" id="roof-result" aria-live="polite">调整批次、长度与精度，比较两种时间下界。</p><p class="fine" id="roof-detail"></p>
+<details><summary>这些时间是怎么算的？</summary><p>固定一个 7B、32 层、32 个查询头、头维度 128 的教学架构。一步让 B 条请求各输出一个 token，历史长度为 T。</p><p><code>计算量 ≈ 2 × 参数量 × B + 4 × 层数 × B × T × 查询头数 × 头维度</code>。第二项近似计入 QK 和 AV；Softmax、激活、中间张量、通信与新 KV 写入未计入。</p><p><code>搬运时间 ≥（权重字节 + 本批历史 KV 字节）/ 有效带宽</code>；<code>计算时间 ≥ FLOP / 有效算力</code>。可重叠时，总时间仍不小于二者最大值。这是理想化下界；低精度打包、反量化、利用率变化与调度开销会让实测不同。</p><p>为隔离权重字节的影响，这里固定有效算力。更低位宽没有被假定为更高算力。增大批次也可能超出实际显存；这里没有执行模型。</p></details></div>
+<h3>先分清 Prefill、Decode 和用户看到的延迟</h3>
+<p><strong>Prefill</strong> 一次处理输入的多个 token，构建各层 KV。较长输入常能形成较大的矩阵运算。<strong>Decode</strong> 依赖已生成的前缀，一步步产生新 token；小批次时常受权重和 KV 搬运限制，长上下文还会增加注意力计算。</p>
+<p><strong>首 token 延迟（TTFT）</strong>包含排队与输入处理；<strong>后续 token 间隔（ITL）</strong>描述流式回答的节奏；<strong>总吞吐</strong>是服务整体每秒完成多少 token。提高吞吐的批处理策略，可能让单个用户等待更久。</p>
+</section>
+
+<section id="kv"><p class="eyebrow">实验二 · 缓存存了什么？</p><h2>同一个模型，为什么越聊越占显存？</h2>
+<p>因果 Transformer 的旧 token 不需要因新 token 到来而重新算一遍 K、V。KV cache 保存每层的历史键和值，让新查询直接读取；它不等于权重，也不等于保存整段注意力矩阵。缓存会随历史长度和并发增长。</p>
+<div class="workbench"><div class="controls">
+<label for="kv-context">每条历史长度 <output id="kv-context-value" for="kv-context">—</output><input disabled id="kv-context" type="range" min="512" max="32768" step="512" value="8192"></label>
+<label for="kv-batch">并发请求数 <output id="kv-batch-value" for="kv-batch">—</output><input disabled id="kv-batch" type="range" min="1" max="16" value="4"></label>
+<label for="kv-heads">KV 头数<select disabled id="kv-heads"><option value="32">MHA · 32</option><option value="8" selected>GQA · 8</option><option value="1">MQA · 1</option></select></label>
+<label for="kv-bits">KV 精度<select disabled id="kv-bits"><option value="16">16 bit</option><option value="8">8 bit</option><option value="4">4 bit</option></select></label>
+<label for="kv-keep">保留的历史比例<select disabled id="kv-keep"><option value="1">100% · 完整历史</option><option value="0.5">50% · 仅计算裁减后容量</option><option value="0.25">25% · 仅计算裁减后容量</option></select></label></div>
+<div class="metrics" aria-live="polite"><div class="metric"><span>KV 有效载荷</span><b id="kv-total">—</b></div><div class="metric"><span>相对完整 MHA 节省</span><b id="kv-saved">—</b></div><div class="metric"><span>预算内并发上界</span><b id="kv-capacity">—</b></div></div>
+<p class="readout" id="kv-fit"></p><p><code id="kv-formula">KV 字节 = 2 × 层数 × KV 头数 × 头维度 × 保留长度 × 并发 × 位宽/8</code></p><p class="fine" id="kv-note"></p>
+<p class="fine">GiB = 2³⁰ 字节。量化比例只算有效载荷，未计 scale、zero point、对齐、页表或高精度残留区；真实占用通常更大。此处不模拟精度损失，也没有模拟“重要 token”选择。</p></div>
+<h3>几条节省路线，修改的是不同东西</h3>
+<p><strong>GQA / MQA</strong> 让多个查询头共享较少的 K、V 头。通常要在训练或适配模型时设计，不能把任意模型的头数随意改小。<strong>KV 量化</strong>减少每个数的字节，需要处理离群值和反量化开销。<strong>淘汰与滑动窗口</strong>减少留下的 token，可能丢失远处证据；原生窗口架构和事后裁减完整注意力模型也不是同一种操作。</p>
+<p><strong>MLA</strong> 改变缓存的表示，保存压缩的潜在状态；上面的普通多头 KV 公式不能直接套到它。<strong>卸载到 CPU</strong>改变存放位置，能缓解 GPU 容量压力，但 PCIe 或其他互连传输可能增加延迟。</p>
+</section>
+
+<section id="paging"><p class="eyebrow">实验三 · 数值没压缩，内存也能省？</p><h2>别为还没生成的 token 留整间空房。</h2>
+<p>每条请求先预留 32 槽，会留下很多空位。改成固定大小的块，按当前长度分配，就能把空位还给其他请求。再把真正相同的前缀块共享，观察“少分配”和“少存一份”的区别。</p>
+<div class="workbench"><div class="controls">
+<label for="workload">当前请求长度<select disabled id="workload"><option value="uneven">A=12，B=20，C=29</option><option value="even">A=B=C=24</option></select></label>
+<label for="block">每块 token 槽数<select disabled id="block"><option value="4">4</option><option value="8" selected>8</option><option value="16">16</option></select></label>
+<label for="prefix">三条请求的相同前缀<select disabled id="prefix"><option value="0">0 token</option><option value="4">4 token</option><option value="8">8 token</option></select></label></div>
+<div class="metrics"><div class="metric"><span>静态预留</span><b id="static-slots">—</b></div><div class="metric"><span>分页并共享后</span><b id="paged-slots">—</b></div><div class="metric"><span>尾块空余</span><b id="tail-slots">—</b></div></div>
+<div id="page-map" aria-label="三条请求的逻辑到物理块映射"></div><p class="readout" id="page-result" aria-live="polite"></p><p class="fine" id="prefix-note"></p>
+<p class="fine">槽数是 KV 容量的相对单位，乘上每 token 的 KV 字节即可换算。这个模型比较固定预留、分页尾部碎片与完整块共享；未模拟外部碎片、回收、页表字节或写时复制的运行成本。</p></div>
+<p><strong>PagedAttention</strong> 用块表让逻辑连续的 KV 放到不连续的物理块，减少分配浪费，并支持共享。<strong>Prefix caching</strong> 可复用已经算好的相同前缀，主要避免重复 Prefill；它不能跳过新 token 自身的 Decode。共享需要前缀及相关模型、位置等计算条件一致，语义相似不代表 KV 可以直接复用。</p>
+<p><strong>FlashAttention</strong>解决另一件事：分块和融合计算，减少显存与片上存储之间的读写，避免把完整的注意力分数矩阵写到显存。它计算精确注意力（浮点舍入可有差异），并没有删除历史 KV，也没有把完整注意力的运算复杂度变成线性。</p>
+</section>
+
+<section id="speculative"><p class="eyebrow">实验四 · 先猜，再一起检查</p><h2>草稿写得更快，就能加速吗？</h2>
+<p>廉价草稿连续提议几个 token，目标模型在一次因果前向中检查这些位置。只能接受从头开始连续匹配的部分：遇到第一个错误，后面的检查都依赖了错误前缀，需要丢弃。草稿开销和接受长度一起决定是否划算。</p>
+<div class="workbench"><div class="controls">
+<label for="draft-length">草稿长度<select disabled id="draft-length"><option value="2">2</option><option value="4" selected>4</option><option value="6">6</option></select></label>
+<label for="draft-error">人为注入首个错误<select disabled id="draft-error"><option value="0">不注入错误</option><option value="1">第 1 个 token</option><option value="3" selected>第 3 个 token（若存在）</option></select></label>
+<label for="draft-cost">每个草稿 token 的假设成本<select disabled id="draft-cost"><option value="0.1">0.1</option><option value="0.4">0.4</option><option value="0.8">0.8</option></select></label>
+<label for="verify-cost">整轮目标校验的假设成本<select disabled id="verify-cost"><option value="1" selected>1</option><option value="2">2</option><option value="4">4</option></select></label></div>
+<p>下一轮草稿：实线绿色为接受，橙色为首次错误，虚线为丢弃。</p><div class="tokens" id="draft-row"></div><p class="readout" id="spec-result" aria-live="polite"></p><p id="spec-cost"></p>
+<div class="buttons"><button disabled id="spec-step">执行一轮并预览下一轮</button><button disabled class="secondary" id="spec-reset">重新开始</button></div><p id="spec-history"></p>
+<details><summary>这个演示怎样保证输出一致？</summary><p>词表是「看、见、光、的、形、状、。」七个符号。目标模型是一个依赖末尾 token 的确定性循环规则，普通贪心生成与投机生成都调用它。草稿可在人为指定位置偏移一个符号。目标每次接受连续正确前缀，再生成一个修正 token；若全对则额外生成下一个 token。每次执行都会核对所有输出。八轮后再次点击会从头开始。</p><p>这是<strong>贪心解码</strong>教学，没有运行真实 Transformer，也没有实现随机采样的接受—拒绝修正。真实的无损投机采样用草稿与目标概率之比决定接受，并从修正后的残差分布采样；不能用“两个模型碰巧采到同一个 token”替代。见 <a href="https://arxiv.org/abs/2211.17192">Leviathan 等，ICML 2023</a>。</p><p>目标校验的时间是可调假设，不等于检查任意长草稿都只需一个普通 Decode 的时间。高负载、大批次或接受率低时，草稿与校验可能得不偿失。</p></details></div>
+</section>
+
+<section class="methods" id="methods"><p class="eyebrow">从实验回到方法</p><h2>同样叫“加速”，省下的可能完全不同。</h2><p>先判断瓶颈，再选择方法。表中的收益方向需要在具体模型、硬件、长度与负载上验证，不能把不同论文的加速倍数直接相乘。</p>
+<div class="table-wrap" role="region" aria-label="推理效率方法对照表，可横向滚动" tabindex="0"><table><thead><tr><th>方法</th><th>主要改变什么</th><th>适用条件与代价</th><th>原始资料</th></tr></thead><tbody>
+<tr><td>FlashAttention</td><td>注意力的 IO 与中间张量</td><td>保持精确注意力；收益取决于内核、形状和硬件。与 KV 分页可以组合。</td><td><a href="https://arxiv.org/abs/2205.14135">Dao 等，2022</a></td></tr>
+<tr><td>权重量化 · AWQ</td><td>模型权重字节与搬运</td><td>低位宽内核、打包与校准很重要；不自动压缩 KV，也不保证质量不变。</td><td><a href="https://arxiv.org/abs/2306.00978">Lin 等，2023</a></td></tr>
+<tr><td>GQA / MQA</td><td>每个 token 的 KV 头数</td><td>架构或适配选择；使用更少的 KV 头可能影响质量，需训练与评估。</td><td><a href="https://arxiv.org/abs/2305.13245">GQA，2023</a> · <a href="https://arxiv.org/abs/1911.02150">MQA，2019</a></td></tr>
+<tr><td>KV 量化 · KIVI</td><td>缓存中的数值位宽</td><td>键与值分布不同；元数据、高精度残留和反量化使真实节省不同于裸位宽比例。</td><td><a href="https://arxiv.org/abs/2402.02750">Liu 等，2024</a></td></tr>
+<tr><td>KV 淘汰 · H₂O</td><td>保留哪些历史 token</td><td>结合近期与重要 token；被丢弃的远处信息可能在后续才变得重要。</td><td><a href="https://arxiv.org/abs/2306.14048">Zhang 等，2023</a></td></tr>
+<tr><td>潜在缓存 · MLA</td><td>缓存状态的表示维度</td><td>压缩潜在表示是模型架构的一部分，需要相应的训练与计算路径。</td><td><a href="https://arxiv.org/abs/2405.04434">DeepSeek-V2，2024</a></td></tr>
+<tr><td>分页 KV · PagedAttention</td><td>物理分配、碎片与共享</td><td>不降低 KV 数值精度；尾块、块表与回收仍有成本。</td><td><a href="https://arxiv.org/abs/2309.06180">Kwon 等，2023</a></td></tr>
+<tr><td>公共前缀复用</td><td>重复 Prefill 与相同前缀的 KV</td><td>必须命中可复用的计算前缀；缓存保留也消耗容量，需要隔离与回收。</td><td><a href="https://docs.vllm.ai/en/latest/features/automatic_prefix_caching/">vLLM 官方文档</a></td></tr>
+<tr><td>投机解码</td><td>目标模型的串行轮数</td><td>草稿要廉价且容易通过；正确采样修正可保持目标分布，延迟收益依赖负载。</td><td><a href="https://arxiv.org/abs/2211.17192">Leviathan 等，2022</a></td></tr>
+<tr><td>连续批处理</td><td>请求的调度与设备利用率</td><td>请求结束后让新请求加入；提高利用率时也要约束排队与尾延迟。</td><td><a href="https://www.usenix.org/conference/osdi22/presentation/yu">Orca，OSDI 2022</a></td></tr>
+<tr><td>分块 Prefill / 阶段分离</td><td>长输入与 Decode 的资源竞争</td><td>小块可改善调度；分离部署还要付出 KV 传输与资源配置成本。</td><td><a href="https://arxiv.org/abs/2403.02310">Sarathi-Serve，2024</a> · <a href="https://arxiv.org/abs/2401.09670">DistServe，2024</a></td></tr>
+<tr><td>稀疏 / 窗口注意力</td><td>每个查询读取的 token 范围</td><td>减少连接或使用原生局部结构；全局依赖与任务质量需要单独验证。</td><td><a href="/model-mechanics/sparse-attention/">已有稀疏注意力实验</a></td></tr>
+</tbody></table></div>
+<details><summary>还有哪些常见路线？</summary><p><strong>内核融合、编译与 CUDA Graph</strong>减少中间写回和启动成本，但动态形状会影响复用。<strong>张量并行与流水线并行</strong>把模型分到多设备上，通信可能抵消收益；并行不等于工作量变少。<strong>蒸馏、剪枝与小模型</strong>直接改变模型规模或结构，需要质量评估。<strong>MoE</strong>只激活部分专家，仍要考虑总权重存储、路由和跨卡通信；可接着试 <a href="/model-mechanics/moe/">MoE 实验</a>。</p><p>这些是机制导览，没有给出实现配置或跨硬件性能排名。实际系统往往组合多种手段，仍需测量组合后的瓶颈。</p></details>
+</section>
+
+<section id="research"><p class="eyebrow">应用、前沿与研究练习</p><h2>从“开哪个开关”，走向“怎样公平比较”。</h2>
+<div class="research-list"><article><h3>长文档问答：省了缓存，证据还在吗？</h3><p>固定模型、提示与随机种子，把关键证据放在开头、中间、末尾。对照完整 KV、低位宽 KV 与不同保留预算，记录峰值显存、ITL、答案正确率与证据引用。</p><p>研究问题：平均分相近时，哪种策略会漏掉“很早出现、很晚才被询问”的信息？把调参文档与测试文档分开。</p></article>
+<article><h3>共享系统提示：命中率值多少显存？</h3><p>固定输入输出长度，改变相同前缀的比例与请求到达过程，分别开关前缀缓存和分页。记录冷启动、热缓存 TTFT、缓存命中率、缓存占用和 p95 延迟。</p><p>研究问题：保留热门前缀能省 Prefill，却挤占新请求 KV，怎样设置回收策略？跨用户共享还要检查访问隔离与侧信道。</p></article>
+<article><h3>投机解码：谁的草稿值得验？</h3><p>固定目标模型与采样参数，改变草稿长度、草稿模型、任务和并发。记录接受长度分布、草稿时间、校验时间与端到端延迟。</p><p>研究问题：低负载下最优的草稿长度，在高负载时还合适吗？贪心模式可核对逐 token 一致；随机模式应验证分布，不能要求每条样本完全相同。</p></article>
+<article><h3>服务效率：吞吐之外还欠谁一个 token？</h3><p>固定硬件与总请求，回放短输入、长输入混合负载，对照连续批处理、分块 Prefill 与阶段分离。报告 TTFT、ITL、p50/p95、吞吐和满足延迟目标的请求比例。</p><p>研究问题：更高吞吐是否来自让某类请求排更久？记录模型版本、内核版本、有效位宽、上下文长度及功耗，才能讨论单位能耗与成本。</p></article></div>
+<p>阅读顺序：<a href="/model-mechanics/causal/">因果注意力</a>、<a href="/model-mechanics/transformer/">Transformer 块</a>、本专题四个实验，再读对应论文。这里的缓存讨论主要针对自回归 Transformer 推理，不覆盖训练激活缓存或所有多模态架构。</p>
+</section></main><footer><a href="../#efficiency">返回实验总目录</a><a href="https://github.com/ChenYueqi2024/chenyueqi2024.github.io/tree/main/explore/efficiency">源码与计算模型</a><span>Yueqi · 从现象到研究</span></footer></body></html>
