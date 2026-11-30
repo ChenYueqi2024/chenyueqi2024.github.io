@@ -1,0 +1,59 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>合并缓存、重组批次与极低比特 · 推理效率进阶 · Yueqi</title>
+<meta name="description" content="三个可复算的效率实验：查询相关 KV 合并、动态批次时间线、复数码字与残差量化。连接杨仝团队的 KeepKV、BATON、iFairy 与 Fairy2i 原始论文。">
+<link rel="canonical" href="https://chenyueqi2024.github.io/explore/efficiency/advanced/">
+<link rel="stylesheet" href="../../explore.css"><link rel="stylesheet" href="../efficiency.css"><link rel="stylesheet" href="advanced.css"><script type="module" src="app.mjs"></script></head>
+<body><header class="top"><a class="wordmark" href="../">推理效率<span> · 进阶</span></a><a href="../../#efficiency">实验总目录</a></header>
+<main><section class="intro"><div><p class="eyebrow">EFFICIENCY · 继续追问</p><h1>少存一点，<br>多做一点。</h1></div><div><p class="lead">缓存能不能合并？短请求结束后，空出来的位置能不能马上接人？一个复数权重能不能只用四个符号表示？改变条件，检查效率收益的边界。</p><p>这三个小型数值实验分别连接杨仝团队参与的 KeepKV、BATON、iFairy / Fairy2i。它们展示基础机制，没有复现论文完整系统，也没有测量 GPU 性能。</p></div></section>
+<nav class="route" aria-label="进阶实验导航"><a href="#merge">KV 合并</a><a href="#batching">动态重组批次</a><a href="#lowbit">极低比特表示</a><a href="#readings">阅读与复现</a><a href="../#methods">基础方法地图</a></nav>
+<p class="fine">窄屏可在图表与权重表格内左右滑动，查看完整比较。</p><noscript><p class="readout">启用 JavaScript 可改变参数。下方的公式、原理、论文导读和研究练习仍可直接阅读。</p></noscript>
+
+<section id="merge"><p class="eyebrow">KV 合并 · 从平均开始</p><h2>合并时没变，下一次查询呢？</h2><p>两条历史记录的 Key 分别是 −d、+d，Value 分别是 −1、+1，另有一条固定记录 K=0.5、V=0.2。把前两条合成一条，KV 记录数从 3 变成 2。先看直接平均带来的变化，再试一次针对当前查询的补偿。</p>
+<div class="steps" aria-label="合并过程示意"><span>两条 K、V</span><span>合并 Key / Value</span><span>补偿分数组质量</span><span>换个查询再检验</span></div>
+<div class="workbench"><div class="controls">
+<label for="merge-query">合并时的查询 q₀ <output id="merge-query-value" for="merge-query">—</output><input disabled id="merge-query" type="range" min="-2" max="2" step="0.1" value="1"></label>
+<label for="future-query">后续查询 q <output id="future-query-value" for="future-query">—</output><input disabled id="future-query" type="range" min="-2" max="2" step="0.1" value="1"></label>
+<label for="key-gap">Key 分散程度 d <output id="key-gap-value" for="key-gap">—</output><input disabled id="key-gap" type="range" min="0" max="2" step="0.1" value="1"></label></div>
+<button disabled id="match-query">让后续查询等于合并查询</button>
+<div class="metrics" aria-live="polite"><div class="metric"><span>完整 KV 输出</span><b id="full-output">—</b></div><div class="metric"><span>直接平均输出</span><b id="naive-output">—</b></div><div class="metric"><span>固定补偿输出</span><b id="corrected-output">—</b></div></div>
+<div id="merge-chart" class="plot"></div><p id="merge-error"></p><p class="readout" id="merge-result"></p><p class="fine" id="merge-details"></p>
+<details><summary>补偿公式与适用边界</summary><p>标量注意力输出为 <code>Σ exp(qkᵢ)vᵢ / Σ exp(qkᵢ)</code>。这里省略一维情况下等于 1 的缩放因子。直接平均用 k̄=0、v̄=0；它丢掉了“两项”在分母中的总质量，也忽略了 Value 随注意力权重的差异。</p><p>在 q₀ 处，用 <code>c=log(exp(q₀k₁)+exp(q₀k₂))</code> 记录组质量，用两项在 q₀ 下的归一化注意力加权得到 v̄。此后合并项的 logit 固定为 <code>q·0+c</code>，原第三项仍为 q·0.5。</p><p>当 q=q₀ 时，合并项的分子与分母贡献都等于原来的两项，输出可直接代数验证；q 改变后，这个固定偏置与固定 Value 通常不再匹配。即使 Key 相同，Value 的信息如何保留也必须说明。</p><p><strong>这是自行构造的查询相关补偿模型，非 KeepKV / ZIP-Merging 实现。</strong>未考虑多头、多层、位置编码、候选选择或历史维护。3→2 只计算 KV 记录数量，补偿元数据也需要空间；不能据此推算真实显存节省或生成质量。</p></details></div>
+<div class="paper-note"><h3>连接 KeepKV</h3><p>KeepKV 研究用合并减少缓存，并补偿注意力变化。阅读时要区分：当前单步的无扰动保证、多步的误差界，以及借助外部完整缓存进行的周期性压缩。“单步无损”不等于任意后续生成都与完整缓存相同。</p><p><a href="https://yangtonghome.github.io/uploads/KeepKV.pdf">KeepKV · 论文</a> · <a href="https://github.com/kkvcache/KeepKV">作者代码</a></p></div>
+<div class="challenge"><h3>把实验延伸为研究问题</h3><p>先令 q=q₀，再逐渐拉开差距，同时改变 d。记录输出误差与组注意力质量的变化。若改成多层模型，应如何选择合并对象、何时重新补偿、何时访问外部完整缓存？真实评估同时报告 GPU / CPU 占用、传输成本、长上下文任务质量和解码延迟。</p></div>
+</section>
+
+<section id="batching"><p class="eyebrow">动态批次 · 空位与等待</p><h2>有人提前答完，后面的人还要等吗？</h2><p>每一轮，每个活跃请求产生一个 token。A 只需要 2 个，B 却需要 8 个：固定批次要等这一批全部结束才补人；动态批次可以在每轮边界把后面的请求放进空位。两边处理完全相同的请求。</p>
+<div class="workbench"><div class="controls">
+<label for="job-pattern">输出长度与到达模式<select disabled id="job-pattern"><option value="mixed">同时到达 · 长短混合</option><option value="balanced">同时到达 · 全部 4 token</option><option value="staggered">每 3 单位到达两条 · 长短混合</option></select></label>
+<label for="slots">同时运行的槽位<select disabled id="slots"><option value="2">2</option><option value="3">3</option></select></label>
+<label for="insertion-cost">向运行中的批次补人所需成本<select disabled id="insertion-cost"><option value="0">0 时间单位</option><option value="0.5">0.5 时间单位</option><option value="3">3 时间单位</option></select></label></div>
+<div class="metrics" aria-live="polite"><div class="metric"><span>固定批次总时间</span><b id="static-time">—</b></div><div class="metric"><span>动态批次总时间</span><b id="dynamic-time">—</b></div><div class="metric"><span>相对完成速度</span><b id="batch-ratio">—</b></div></div>
+<div class="comparison"><figure><figcaption>固定批次</figcaption><div id="static-timeline" class="plot"></div></figure><figure><figcaption>动态批次</figcaption><div id="dynamic-timeline" class="plot"></div></figure></div>
+<p class="legend">A–F 的颜色在两图中相同，横轴尺度一致；白色为空位或等待，底部灰色块是额外重组时间。行名后的数字是该请求的输出长度。</p>
+<p class="readout" id="batch-result"></p><p id="batch-details"></p>
+<details><summary>时间线的规则与局限</summary><p>每个解码轮固定耗时 1 单位，与活跃请求数无关；槽位上限由你选择。按到达顺序补入，不预测输出长度。静态对照允许已经完成的请求立即返回，但空槽要等整批结束才能重用。</p><p>只有动态方式向仍在运行的批次插入请求时，才收取一次选定的额外成本；该期间暂停整批解码。一个空批次启动时，两侧都不收取该成本。到达时间落在本轮内部的请求，下一轮再考虑。</p><p>利用率=有效 token 计算槽时 /（槽位数×总墙钟时间）。固定批次中的空位表示未复用的容量，不能解释为每个真实框架都一定继续计算 EOS。</p><p>假设所有请求在到达时已经准备好 Prefill 的 KV；没有模拟真实 Prefill、缓存容量、张量移动、GPU 内核或跨设备流水线。补人成本是可调假设。所得倍数只是这个调度模型的计算结果。</p></details></div>
+<div class="paper-note"><h3>连接 BATON</h3><p>BATON 通过动态重组批次改善推理效率，具体涉及新请求的向量形状对齐、注意力掩码，以及已完成 Prefill 的 KV 接入运行批次。上面的时间线只展示补空位的调度动机，不包含这些正确性与系统实现机制。</p><p><a href="https://arxiv.org/abs/2410.18701">BATON · 论文</a></p></div>
+<div class="challenge"><h3>从总时间追问到公平性</h3><p>把长度改成全部相同，检查动态补入是否还有收益；再提高重组成本。真实系统实验应固定请求到达轨迹，同时记录吞吐、TTFT、ITL 和 p95 延迟。长请求有没有被短请求不断挤占？真实 Prefill 的开销由谁承担？</p></div>
+</section>
+
+<section id="lowbit"><p class="eyebrow">极低比特 · 表示与算子</p><h2>四个符号，怎样表示一个复数权重？</h2><p>复数 z=a+bi 乘上 +1、−1、+i 或 −i，只会改变符号或交换实部、虚部。四种选择可编码为 2 bit。先动手检验这个恒等式，再把四个连续复权重投到这组码字上，观察重建和输出误差。</p>
+<div class="steps" aria-label="量化过程示意"><span>连续复权重</span><span>选择四元码字</span><span>共享尺度重建</span><span>可选：再量化残差</span></div>
+<div class="workbench"><div class="controls">
+<label for="input-real">输入 z 的实部 a <output id="input-real-value" for="input-real">—</output><input disabled id="input-real" type="range" min="-1" max="1" step="0.1" value="0.6"></label>
+<label for="input-imag">输入 z 的虚部 b <output id="input-imag-value" for="input-imag">—</output><input disabled id="input-imag" type="range" min="-1" max="1" step="0.1" value="0.8"></label>
+<label for="unit-code">检查一次码字乘法<select disabled id="unit-code"><option value="0">+1</option><option value="1">−1</option><option value="2" selected>+i</option><option value="3">−i</option></select></label>
+<label for="quant-scale">第一阶段共享尺度<select disabled id="quant-scale"><option value="0.5">0.5</option><option value="0.75">0.75</option><option value="1" selected>1</option></select></label>
+<label for="quant-stages">残差阶段数<select disabled id="quant-stages"><option value="1">1 · 仅一次投影</option><option value="2">2 · 再编码残差</option><option value="3">3 · 再编码两次残差</option></select></label></div>
+<p class="readout" id="rotation-result"></p><div id="complex-chart" class="plot"></div>
+<div class="table-wrap" role="region" aria-label="四个复权重量化前后比较，可横向滚动" tabindex="0"><table><thead><tr><th>原权重</th><th>码字与尺度之和</th><th>重建权重</th><th>权重误差模长</th></tr></thead><tbody id="quant-table"></tbody></table></div>
+<div class="metrics" aria-live="polite"><div class="metric"><span>原始 Σwᵢz</span><b class="small-value" id="quant-original">—</b></div><div class="metric"><span>量化后 Σŵᵢz</span><b class="small-value" id="quant-output">—</b></div><div class="metric"><span>输出误差模长</span><b class="small-value" id="quant-error">—</b></div></div>
+<p class="readout" id="quant-budget"></p><p class="fine">复 FP16 对照指实部、虚部各 16 bit，共 32 bit；这里没有与相同名称的真实模型参数量作等价比较。仅计算理论紧凑存储，未计字节对齐、分组索引、打包和执行开销。</p>
+<details><summary>投影、残差与“2 bit”的口径</summary><p>四个固定权重为 0.8+0.2i、−0.3+0.7i、−0.9−0.4i、0.2−0.8i。每阶段选择与当前残差方向最接近的码字，乘以全组共享尺度，再从残差中减去。为方便检查，后续尺度固定为首阶段的 1/2、1/4。</p><p>本演示不优化尺度、不训练模型，也不复现论文的分组尺度与 QAT。固定尺度的额外阶段不保证每个样本误差单调下降；多个权重的误差还可能在输出中相互抵消，所以同时显示逐权重误差和输出误差。</p><p><strong>2 bit 是每个复码字的选择成本。</strong>缩放信息另算，多阶段残差也要额外存码字。比较真实模型时，还应列出变换后矩阵数量、复权重与原始实参数之间的关系；不能只看标题里的位宽。</p><p>这段 JavaScript 仍使用普通数值运算。数学上的符号交换不等于已经获得 GPU 加速；整体推理还包含激活、注意力、归一化、缩放和内存读写。</p></details></div>
+<div class="paper-note"><h3>连接 iFairy 与 Fairy2i</h3><p>iFairy 探索复数模型与 {±1,±i} 低比特码字。Fairy2i 将已有实数线性层等价改写为复线性项与共轭线性项之和，再进行量化感知训练和残差量化。</p><p>量化前的等价变换与量化后的近似是两件事：前者保持线性映射，后者需要训练和质量评估。真实有效位宽也依赖表示维度、阶段数与尺度。</p><p><a href="https://arxiv.org/abs/2508.05571">iFairy · 论文</a> · <a href="https://arxiv.org/abs/2512.02901">Fairy2i · 论文</a></p></div>
+<div class="challenge"><h3>从误差曲线走向端到端评估</h3><p>改变输入方向与尺度，比较逐权重误差和输出误差；再增加残差阶段，计算多存了多少 bit。真实模型应在相同任务质量约束下报告完整模型字节、峰值显存、算子延迟与端到端吞吐。码字更少，但实现是否真的减少了搬运或乘法？</p></div>
+</section>
+
+<section id="readings"><p class="eyebrow">阅读与复现</p><h2>把三个问题放回同一张账本。</h2><p>KV 合并改变保留信息的形式，动态批次改变资源被谁占用，极低比特表示改变数值存储与算子。实际组合时，需要同时核对质量、GPU 与 CPU 容量、传输、延迟和负载。</p>
+<p>这些论文均可在<a href="https://yangtonghome.github.io/">杨仝老师的个人主页</a>找到。页面中的小实验是独立教学模型，不能当作论文复现结果或团队系统性能。</p>
+<p><a href="https://github.com/ChenYueqi2024/chenyueqi2024.github.io/tree/main/explore/efficiency/advanced">源码、公式与数值测试</a>公开可查。可先做<a href="../#kv">KV 容量实验</a>与<a href="../#bottleneck">带宽瓶颈实验</a>，再回到这里逐项验证。</p></section>
+</main><footer><a href="../">返回推理效率专题</a><a href="../../#efficiency">返回实验总目录</a><span>Yueqi · 从现象到研究</span></footer></body></html>

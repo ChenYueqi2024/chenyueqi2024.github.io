@@ -13,3 +13,9 @@ node --test explore/efficiency/model.test.mjs
 ```
 
 主要数值假设、公式、论文与误差边界均在页面相应实验旁说明。三个 SVG 是本专题的原创机制示意图。
+
+## 进阶三实验
+
+[KV 合并、动态批次与极低比特表示](https://chenyueqi2024.github.io/explore/efficiency/advanced/)使用独立小模型连接 KeepKV、BATON、iFairy / Fairy2i。明确区分单查询补偿、实际系统调度与完整训练实现。
+
+`node --test explore/efficiency/advanced/model.test.mjs` 验证单步一致与查询变化、调度完成时间和 token 守恒、复数码字恒等式与位宽账本。

@@ -149,6 +149,9 @@
           <p class="topic">投机解码</p><h3>先写一段草稿，就能更快回答吗？</h3><p>让草稿出一次错，回放连续接受与首次回退。调整草稿和校验成本，找出加速何时反而变慢。</p>
           <ul class="links"><li><a href="efficiency/#speculative">回放草稿校验</a></li><li><a href="efficiency/#research">设计自己的对照实验</a></li></ul>
         </article>
+        <article class="tile" data-search="efficiency KV cache 合并 KeepKV ZIP merging 注意力 补偿 缓存"><img class="catalog-figure" src="efficiency/advanced/merge.svg" alt="两条历史 KV，合成一条，当前查询，后续查询的机制示意" width="720" height="380" loading="lazy" decoding="async"><p class="topic">KV 合并</p><h3>合并时没变，下一次查询呢？</h3><p>把两条历史 KV 合成一条，比较直接平均和查询相关补偿。改变后续查询，检验单步一致能否继续成立。</p><ul class="links"><li><a href="efficiency/advanced/#merge">检验合并误差</a></li><li><a href="efficiency/advanced/#readings">论文与复现边界</a></li></ul></article>
+        <article class="tile" data-search="efficiency BATON 动态批次 batching rebatching 调度 推理 空位 吞吐"><img class="catalog-figure" src="efficiency/advanced/batching.svg" alt="长请求继续，短请求完成，新请求补位，重组也有成本的机制示意" width="720" height="380" loading="lazy" decoding="async"><p class="topic">动态重组批次</p><h3>有人提前答完，空位能马上接人吗？</h3><p>对照固定批次和动态补入的解码时间线。改变输出长度与重组成本，检查吞吐收益何时被开销抵消。</p><ul class="links"><li><a href="efficiency/advanced/#batching">对照批次时间线</a></li><li><a href="efficiency/advanced/#readings">论文与复现边界</a></li></ul></article>
+        <article class="tile" data-search="efficiency iFairy Fairy2i 复数 2bit 低比特 量化 QAT 残差 码字"><img class="catalog-figure" src="efficiency/advanced/lowbit.svg" alt="+1，−1，+i，−i的机制示意" width="720" height="380" loading="lazy" decoding="async"><p class="topic">极低比特表示</p><h3>四个符号，能装下一个复数权重吗？</h3><p>用 ±1、±i 验证符号翻转与交换，再观察共享缩放和残差编码的误差，把码字与元数据分别算账。</p><ul class="links"><li><a href="efficiency/advanced/#lowbit">试算复数低比特</a></li><li><a href="efficiency/advanced/#readings">论文与复现边界</a></li></ul></article>
       </div>
     </section>
     <section class="chapter" id="language" aria-labelledby="language-title">
