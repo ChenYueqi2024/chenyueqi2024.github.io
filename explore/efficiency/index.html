@@ -69,7 +69,7 @@
 <details><summary>这个演示怎样保证输出一致？</summary><p>词表是「看、见、光、的、形、状、。」七个符号。目标模型是一个依赖末尾 token 的确定性循环规则，普通贪心生成与投机生成都调用它。草稿可在人为指定位置偏移一个符号。目标每次接受连续正确前缀，再生成一个修正 token；若全对则额外生成下一个 token。每次执行都会核对所有输出。八轮后再次点击会从头开始。</p><p>这是<strong>贪心解码</strong>教学，没有运行真实 Transformer，也没有实现随机采样的接受—拒绝修正。真实的无损投机采样用草稿与目标概率之比决定接受，并从修正后的残差分布采样；不能用“两个模型碰巧采到同一个 token”替代。见 <a href="https://arxiv.org/abs/2211.17192">Leviathan 等，ICML 2023</a>。</p><p>目标校验的时间是可调假设，不等于检查任意长草稿都只需一个普通 Decode 的时间。高负载、大批次或接受率低时，草稿与校验可能得不偿失。</p></details></div>
 </section>
 
-<section id="advanced"><p class="eyebrow">继续追问 · 进阶三实验</p><h2>从缓存容量，走到信息、调度与表示。</h2><p>基础实验之后，继续比较杨仝团队相关研究涉及的三类机制。这里使用独立教学模型，明确区分代数保证、调度假设和论文实现。</p><ul><li><a href="advanced/#merge">KV 合并：检验当前与后续查询的输出误差</a> · 连接 KeepKV。</li><li><a href="advanced/#batching">动态重组批次：对照空位利用与补入成本</a> · 连接 BATON。</li><li><a href="advanced/#lowbit">极低比特表示：验证复数码字，计算残差与元数据</a> · 连接 iFairy / Fairy2i。</li></ul></section>
+<section id="advanced"><p class="eyebrow">继续追问 · 进阶三实验</p><h2>从缓存容量，走到信息、调度与表示。</h2><p>基础实验之后，继续比较 KV 合并、动态批次与极低比特表示三类机制。这里使用独立教学模型，明确区分代数保证、调度假设和论文实现。</p><ul><li><a href="advanced/#merge">KV 合并：检验当前与后续查询的输出误差</a> · 连接 KeepKV。</li><li><a href="advanced/#batching">动态重组批次：对照空位利用与补入成本</a> · 连接 BATON。</li><li><a href="advanced/#lowbit">极低比特表示：验证复数码字，计算残差与元数据</a> · 连接 iFairy / Fairy2i。</li></ul></section>
 <section class="methods" id="methods"><p class="eyebrow">从实验回到方法</p><h2>同样叫“加速”，省下的可能完全不同。</h2><p>先判断瓶颈，再选择方法。表中的收益方向需要在具体模型、硬件、长度与负载上验证，不能把不同论文的加速倍数直接相乘。</p>
 <div class="table-wrap" role="region" aria-label="推理效率方法对照表，可横向滚动" tabindex="0"><table><thead><tr><th>方法</th><th>主要改变什么</th><th>适用条件与代价</th><th>原始资料</th></tr></thead><tbody>
 <tr><td>FlashAttention</td><td>注意力的 IO 与中间张量</td><td>保持精确注意力；收益取决于内核、形状和硬件。与 KV 分页可以组合。</td><td><a href="https://arxiv.org/abs/2205.14135">Dao 等，2022</a></td></tr>
@@ -84,7 +84,7 @@
 <tr><td>连续批处理</td><td>请求的调度与设备利用率</td><td>请求结束后让新请求加入；提高利用率时也要约束排队与尾延迟。</td><td><a href="https://www.usenix.org/conference/osdi22/presentation/yu">Orca，OSDI 2022</a></td></tr>
 <tr><td>分块 Prefill / 阶段分离</td><td>长输入与 Decode 的资源竞争</td><td>小块可改善调度；分离部署还要付出 KV 传输与资源配置成本。</td><td><a href="https://arxiv.org/abs/2403.02310">Sarathi-Serve，2024</a> · <a href="https://arxiv.org/abs/2401.09670">DistServe，2024</a></td></tr>
 <tr><td>稀疏 / 窗口注意力</td><td>每个查询读取的 token 范围</td><td>减少连接或使用原生局部结构；全局依赖与任务质量需要单独验证。</td><td><a href="/model-mechanics/sparse-attention/">已有稀疏注意力实验</a></td></tr>
-<tr><td>KV 合并</td><td>合并缓存状态并补偿注意力变化</td><td>区分单步、多步与周期性保证；外部缓存和补偿也有成本。</td><td><a href="https://yangtonghome.github.io/uploads/KeepKV.pdf">KeepKV</a> · <a href="advanced/#merge">教学实验</a></td></tr>
+<tr><td>KV 合并</td><td>合并缓存状态并补偿注意力变化</td><td>区分单步、多步与周期性保证；外部缓存和补偿也有成本。</td><td><a href="https://arxiv.org/abs/2504.09936">KeepKV</a> · <a href="advanced/#merge">教学实验</a></td></tr>
 <tr><td>动态重组批次</td><td>运行批次中的请求与张量接入</td><td>形状、掩码与 Prefill KV 接入需保证正确，重组开销影响收益。</td><td><a href="https://arxiv.org/abs/2410.18701">BATON</a> · <a href="advanced/#batching">教学实验</a></td></tr>
 <tr><td>复数极低比特</td><td>权重表示、码字与条件累加</td><td>QAT、残差阶段与缩放影响质量和有效位宽；不等同于直接裁减任意模型位宽。</td><td><a href="https://arxiv.org/abs/2508.05571">iFairy</a> / <a href="https://arxiv.org/abs/2512.02901">Fairy2i</a> · <a href="advanced/#lowbit">教学实验</a></td></tr>
 </tbody></table></div>
